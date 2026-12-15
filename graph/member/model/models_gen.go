@@ -430,19 +430,17 @@ type GooglePlayPaymentWhereUniqueInput struct {
 }
 
 type Group struct {
-	ID             string    `json:"id"`
-	Company        *string   `json:"company"`
-	TaxIDNumber    *string   `json:"taxIdNumber"`
-	Member         []*Member `json:"member"`
-	MemberCount    *int      `json:"memberCount"`
-	StartDate      *string   `json:"startDate"`
-	EndDate        *string   `json:"endDate"`
-	RequesterEmail *string   `json:"requesterEmail"`
-	ApprovedBy     *string   `json:"approvedBy"`
-	Note           *string   `json:"note"`
-	Invoice        *string   `json:"invoice"`
-	CreatedAt      *string   `json:"createdAt"`
-	UpdatedAt      *string   `json:"updatedAt"`
+	ID             string  `json:"id"`
+	Company        *string `json:"company"`
+	TaxIDNumber    *string `json:"taxIdNumber"`
+	StartDate      *string `json:"startDate"`
+	EndDate        *string `json:"endDate"`
+	RequesterEmail *string `json:"requesterEmail"`
+	ApprovedBy     *string `json:"approvedBy"`
+	Note           *string `json:"note"`
+	Invoice        *string `json:"invoice"`
+	CreatedAt      *string `json:"createdAt"`
+	UpdatedAt      *string `json:"updatedAt"`
 }
 
 type GroupOrderByInput struct {

@@ -16,6 +16,7 @@ import (
 	"firebase.google.com/go/v4/db"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v4"
+	"github.com/jensneuse/graphql-go-tools/pkg/ast"
 	"github.com/jensneuse/graphql-go-tools/pkg/astparser"
 	"github.com/jensneuse/graphql-go-tools/pkg/graphql"
 	"github.com/mirror-media/apigateway/token"
@@ -210,13 +211,45 @@ func AuthenticateMemberQueryAndFirebaseIDInArguments(c *gin.Context) {
 	}
 
 	// TODO This is so ugly. I can bust into tears simply by looking at it.
-	// S2-25: guard both "member" and "allMembers" — the query must bind the
-	// caller's own firebaseId, otherwise it is rejected.
+	// S2-25: guard "member"/"allMembers" — must bind the caller's own firebaseId.
+	// Only root selection fields are guarded; a nested field named "member" (e.g.
+	// marketingMembership { member }) is already scoped by its parent.
+	rootFieldRefs := make(map[int]bool)
+	hasNonFieldRootSelection := false
+	for _, node := range query.RootNodes {
+		if node.Kind != ast.NodeKindOperationDefinition {
+			continue
+		}
+		operation := query.OperationDefinitions[node.Ref]
+		if !operation.HasSelections {
+			continue
+		}
+		for _, selectionRef := range query.SelectionSets[operation.SelectionSet].SelectionRefs {
+			selection := query.Selections[selectionRef]
+			if selection.Kind == ast.SelectionKindField {
+				rootFieldRefs[selection.Ref] = true
+			} else {
+				hasNonFieldRootSelection = true
+			}
+		}
+	}
+	// A top-level fragment spread / inline fragment could hide a member/allMembers
+	// field from the root-field guard below, so reject it (the website never uses one).
+	if hasNonFieldRootSelection {
+		err = fmt.Errorf("top-level fragments are not supported")
+		logger.Info(err)
+		c.AbortWithError(http.StatusBadRequest, err)
+		return
+	}
+
 	var hasMemberField bool
 	var memberFieldMissingWhere bool
 	queryString := string(query.Input.RawBytes)
 	whereArguments := make([]string, 0)
-	for _, f := range query.Fields {
+	for fieldRef, f := range query.Fields {
+		if !rootFieldRefs[fieldRef] {
+			continue
+		}
 		fieldName := (string)(query.Input.RawBytes)[f.Name.Start:f.Name.End]
 		if fieldName == "member" || fieldName == "allMembers" {
 			hasMemberField = true
@@ -265,6 +298,20 @@ func AuthenticateMemberQueryAndFirebaseIDInArguments(c *gin.Context) {
 		return
 	}
 
+	// S2-25: reject duplicate top-level variable keys — parsers disagree on which
+	// value wins, so {"firebaseId":"<victim>","firebaseId":"<self>"} could pass this
+	// check yet have the victim's id executed downstream.
+	if unique, uErr := variableTopLevelKeysUnique(graphqlRequest.Variables); uErr != nil {
+		logger.Info(uErr)
+		c.AbortWithError(http.StatusBadRequest, fmt.Errorf("cannot parse variables"))
+		return
+	} else if !unique {
+		err = fmt.Errorf("duplicate keys in variables are not allowed")
+		logger.Info(err)
+		c.AbortWithError(http.StatusBadRequest, err)
+		return
+	}
+
 	const FirebaseIDKey = "firebaseId"
 	for _, whereArgument := range whereArguments {
 		if strings.HasPrefix(whereArgument, "{") && strings.HasSuffix(whereArgument, "}") {
@@ -299,7 +346,14 @@ func AuthenticateMemberQueryAndFirebaseIDInArguments(c *gin.Context) {
 				}
 				v, ok := w[varName]
 				if ok {
-					if abortWithInvalidFirebaseID(c, v.(string), authenticatedID) {
+					firebaseIDStr, isString := v.(string)
+					if !isString {
+						err = fmt.Errorf("variable %v is not a string", varName)
+						logger.Info(err)
+						c.AbortWithError(http.StatusBadRequest, err)
+						return
+					}
+					if abortWithInvalidFirebaseID(c, firebaseIDStr, authenticatedID) {
 						return
 					}
 				} else {
@@ -321,6 +375,44 @@ func AuthenticateMemberQueryAndFirebaseIDInArguments(c *gin.Context) {
 	}
 
 	c.Next()
+}
+
+// variableTopLevelKeysUnique reports whether the variables object's top-level keys
+// are unique. Duplicate keys are rejected because parsers disagree on first/last
+// wins, which could otherwise be exploited to bypass the firebaseId check (S2-25).
+func variableTopLevelKeysUnique(raw json.RawMessage) (bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return true, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	tok, err := dec.Token()
+	if err != nil {
+		return false, err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return true, nil // not an object; no top-level keys to collide
+	}
+	seen := make(map[string]bool)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return false, err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return false, fmt.Errorf("unexpected variables key token")
+		}
+		if seen[key] {
+			return false, nil
+		}
+		seen[key] = true
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func abortWithInvalidFirebaseID(c *gin.Context, id, authenticatedID string) bool {

@@ -1,18 +1,17 @@
 FROM golang:1.17-bullseye AS build
 
 WORKDIR /api-gateway
-RUN apt update && apt install build-essential -y
 
 COPY . .
-RUN go mod download && \
-    make all
+RUN go mod download && CGO_ENABLED=0 make all
 
 FROM debian:bullseye
 
 WORKDIR /api-gateway
 
-RUN apt update && apt install ca-certificates -y && apt clean
-
+# Static Go binary (CGO_ENABLED=0) needs no build-essential; apt steps dropped to
+# avoid Debian-mirror 404s. CA bundle for outbound TLS is copied from the build stage.
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build ./api-gateway/bin/ .
 COPY graph/member/*.graphql ./graph/member/
 COPY scripts/start.sh .

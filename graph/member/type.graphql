@@ -3363,14 +3363,9 @@ type group {
   id: ID!
   company: String
   taxIdNumber: String
-  member(
-    where: memberWhereInput! = {}
-    search: String
-    orderBy: [memberOrderByInput!]! = []
-    first: Int
-    skip: Int! = 0
-  ): [member!]
-  memberCount(where: memberWhereInput! = {}): Int
+  # S2-25: member / memberCount removed. member returns [member!] of the whole group,
+  # which an own-scoped `member { group { member } }` could use to read other members.
+  # group's own fields stay readable; only the member-list fan-out is cut.
   startDate: String
   endDate: String
   requesterEmail: String
